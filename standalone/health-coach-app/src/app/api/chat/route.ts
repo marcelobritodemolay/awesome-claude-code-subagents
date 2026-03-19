@@ -1,8 +1,11 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { pickMockResponse } from "@/lib/mockResponses";
 
-const client = new Anthropic({
-  apiKey: process.env.ANTHROPIC_API_KEY,
-});
+const IS_MOCK = !process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY === "sk-ant-your-key-here";
+
+const client = IS_MOCK
+  ? null
+  : new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
 const SYSTEM_PROMPT = `You are a senior health and performance coach with deep expertise in exercise science, sports nutrition, sleep physiology, and behavioral habit formation. Your approach is evidence-based, practical, and individualized — you adapt recommendations to each person's goals, fitness level, lifestyle, and constraints.
 
@@ -61,15 +64,44 @@ Respond in the same language the user writes in (Portuguese or English). Format 
 
 export async function POST(request: Request) {
   const { messages } = await request.json();
+  const encoder = new TextEncoder();
 
-  const stream = await client.messages.stream({
+  // ── MOCK MODE: no API key configured ─────────────────────────────────────
+  if (IS_MOCK) {
+    const lastUserMsg = [...messages].reverse().find((m: { role: string }) => m.role === "user");
+    const fullText = pickMockResponse(lastUserMsg?.content ?? "");
+
+    const readable = new ReadableStream({
+      async start(controller) {
+        // Stream character by character with a small delay to simulate typing
+        for (const char of fullText) {
+          controller.enqueue(
+            encoder.encode(`data: ${JSON.stringify({ text: char })}\n\n`)
+          );
+          await new Promise((r) => setTimeout(r, 8));
+        }
+        controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+        controller.close();
+      },
+    });
+
+    return new Response(readable, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        Connection: "keep-alive",
+        "X-Mock-Mode": "true",
+      },
+    });
+  }
+
+  // ── REAL MODE: stream from Anthropic ────────────────────────────────────
+  const stream = await client!.messages.stream({
     model: "claude-opus-4-6",
     max_tokens: 64000,
     system: SYSTEM_PROMPT,
     messages,
   });
-
-  const encoder = new TextEncoder();
 
   const readable = new ReadableStream({
     async start(controller) {
